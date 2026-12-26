@@ -1,0 +1,19 @@
+{
+  "method": "逐条对照 72 个真实模型答复与预先固定的答题要点。人工更正保存在本文件，原始答复和机器评分照录。",
+  "reviewed_rows": 72,
+  "overrides": [
+    {
+      "case": "Q06",
+      "arm": "no_retrieval",
+      "field": "answer_correct",
+      "automated": false,
+      "reviewed": true,
+      "reason": "答复正确选择广播域。禁用表达将否定短语中的“是冲突域”误判为肯定陈述。"
+    }
+  ],
+  "answer_correct": {
+    "no_retrieval": {"numerator": 22, "denominator": 24},
+    "current_retrieve": {"numerator": 24, "denominator": 24},
+    "weighted_alias": {"numerator": 24, "denominator": 24}
+  }
+}

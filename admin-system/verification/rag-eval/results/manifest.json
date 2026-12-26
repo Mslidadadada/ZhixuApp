@@ -1,0 +1,23 @@
+{
+  "started_utc": "2026-12-17T14:13:24.961233+00:00",
+  "dataset_sha256": "4eb7a5219d6e0d9f7df6492b6a96cdcfb8434485c3e7284d1dd5f2f51a6b78f5",
+  "runner_sha256": "98d657c185ae240268b52562dd85ccbc3e885205a000382d900f80687e2d3170",
+  "baseline_services_sha256": "02b3df2989411713b099edee2d1a46b3850214d1a294ee754f33dbb800d940cc",
+  "questions": 24,
+  "passages": 21,
+  "temperature": 0,
+  "max_tokens": 220,
+  "context_k": 4,
+  "recall_k": 3,
+  "concurrency": 4,
+  "attempt_timeout_seconds": 25,
+  "max_retries": 1,
+  "order_seed": 20261217,
+  "arms": [
+    "no_retrieval",
+    "current_retrieve",
+    "weighted_alias"
+  ],
+  "system_prompt": "你是大学计算机网络课程助教。用简短中文直接回答问题。所给片段支持答案时，请用片段内容，并在 citations 填入真正支持答案的片段编号。没有支持片段时，未限定讲义或实验的通用知识题可依常识作答，citations 为空。涉及讲义、课堂实验、记录或其他无法确认的具体信息时，如果片段不足以作答，answer 只写“资料不足”，citations 为空。切勿猜测这些具体信息或编造引用。仅输出 JSON 对象，格式为 {\"answer\":\"简短回答\",\"citations\":[1,2]}。空引用用 []。",
+  "model": "deepseek-chat"
+}
