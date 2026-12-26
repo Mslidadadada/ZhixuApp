@@ -1,0 +1,296 @@
+import type { Course, Material, Page, Subtask, Task } from "../types/domain";
+import { request, getToken } from "./api";
+import Vue from "vue";
+import { state, persist } from "../store";
+
+type ListName = "courses" | "tasks";
+type ListItem = Course | Task;
+interface PendingList {
+  operation: Promise<ListItem[]>;
+  refresh: Promise<ListItem[]> | null;
+}
+
+export interface TaskForm {
+  id?: string;
+  title: string;
+  kind?: Task["kind"];
+  description?: string;
+  minutes?: number;
+  date?: string;
+  courseId?: string;
+  questionIds?: string[];
+  reminderAt?: string | null;
+  target?: string;
+  subtasks?: Array<Pick<Subtask, "title"> & { id?: string }>;
+}
+
+const pending = new Map<string, PendingList>();
+export const accountScope = () =>
+  state.mode === "account" ? `${state.account.id}:${getToken()}` : "";
+export function assertScope(scope: string) {
+  if (!scope || accountScope() !== scope)
+    throw new DOMException("账号已切换，请重新加载。", "AbortError");
+}
+
+async function pages<T>(path: string) {
+  const items: T[] = [];
+  let offset = 0;
+  do {
+    const page = await request<Page<T>>(
+      path + (path.includes("?") ? "&" : "?") + `limit=100&offset=${offset}`,
+    );
+    if (!Array.isArray(page.items))
+      throw new Error("列表数据格式不正确，请重试。");
+    items.push(...page.items);
+    offset += page.items.length;
+    if (!page.items.length || offset >= page.total) return items;
+  } while (offset < 10000);
+  throw new Error("列表数据过多，请先整理后重试。");
+}
+
+function mergeRemote<T extends object>(remote: T[]) {
+  return remote.map((item) => ({ ...item, _remote: true }));
+}
+
+function loadList(type: "courses", force: boolean): Promise<Course[]>;
+function loadList(type: "tasks", force: boolean): Promise<Task[]>;
+function loadList(type: ListName, force: boolean): Promise<ListItem[]>;
+async function loadList(type: ListName, force: boolean): Promise<ListItem[]> {
+  const scope = accountScope(),
+    key = `${scope}:${type}`;
+  const loadedKey = (type + "Loaded") as "coursesLoaded" | "tasksLoaded";
+  if (!force && state[loadedKey]) return state[type];
+  const active = pending.get(key);
+  if (active) {
+    if (!force) return active.operation;
+    // A change signal can arrive after the active GET took its snapshot. Read
+    // again after it settles; coalesce signals received during this generation.
+    if (!active.refresh)
+      active.refresh = active.operation
+        .catch(() => undefined)
+        .then(() => {
+          assertScope(scope);
+          return loadList(type, true);
+        });
+    return active.refresh;
+  }
+  const entry: PendingList = { operation: null, refresh: null };
+  const operation = (type === "courses"
+    ? pages<Course>("/courses")
+    : pages<Task>("/tasks"))
+    .then((items) => {
+      assertScope(scope);
+      if (type === "courses") state.courses = mergeRemote(items as Course[]);
+      else state.tasks = mergeRemote(items as Task[]);
+      state[loadedKey] = true;
+      persist();
+      return state[type];
+    })
+    .finally(() => {
+      if (pending.get(key) === entry) pending.delete(key);
+    });
+  entry.operation = operation;
+  pending.set(key, entry);
+  return operation;
+}
+export const loadCourses = (force = false) => loadList("courses", force);
+export const loadTasks = (force = false) => loadList("tasks", force);
+
+// Keep all task consumers reactive when an attempt or detail request returns progress.
+export function mergeTask(task: Task) {
+  if (!task?.id) throw new Error("计划响应不完整，请重新加载。");
+  const index = state.tasks.findIndex((item) => item.id === task.id);
+  const saved = {
+    ...(index >= 0 ? state.tasks[index] : {}),
+    ...task,
+    _remote: true,
+  };
+  if (index < 0) state.tasks.push(saved);
+  else Vue.set(state.tasks, index, saved);
+  persist();
+  return saved;
+}
+
+export async function getTask(id: string) {
+  const scope = accountScope();
+  assertScope(scope);
+  const task = await request<Task>("/tasks/" + encodeURIComponent(id));
+  assertScope(scope);
+  return mergeTask(task);
+}
+
+export async function toggleSubtask(taskId: string, subtaskId: string, done: boolean) {
+  const scope = accountScope();
+  assertScope(scope);
+  const task = await request<Task>(
+    "/tasks/" +
+      encodeURIComponent(taskId) +
+      "/subtasks/" +
+      encodeURIComponent(subtaskId),
+    { method: "PATCH", body: { done } },
+  );
+  assertScope(scope);
+  return mergeTask(task);
+}
+
+export async function createCourse(form: Pick<Course, "name"> & Partial<Pick<Course, "teacher" | "description">>) {
+  const scope = accountScope();
+  assertScope(scope);
+  const course = await request<Course>("/courses", {
+    method: "POST",
+    body: {
+      name: form.name,
+      teacher: form.teacher || "未设置",
+      description: form.description || "",
+    },
+  });
+  assertScope(scope);
+  const saved = { ...course, _remote: true };
+  state.courses.push(saved);
+  persist();
+  return saved;
+}
+
+export async function archiveCourse(course: Course, archived: boolean) {
+  const scope = accountScope();
+  const result = await request("/courses/" + encodeURIComponent(course.id), {
+    method: "PATCH",
+    body: { archived },
+  });
+  assertScope(scope);
+  Object.assign(course, result);
+  persist();
+}
+
+export async function getCourse(id: string) {
+  await loadCourses();
+  const cached = state.courses.find((item) => item.id === id);
+  if (cached) return cached;
+  if (state.mode !== "account") return null;
+  const scope = accountScope();
+  const course = await request<Course>("/courses/" + encodeURIComponent(id));
+  assertScope(scope);
+  const result = { ...course, _remote: true };
+  state.courses.push(result);
+  return result;
+}
+
+export async function loadMaterials(course: Pick<Course, "id">) {
+  const scope = accountScope();
+  assertScope(scope);
+  const remote = await pages<Material>(
+    "/materials?courseId=" + encodeURIComponent(course.id),
+  );
+  assertScope(scope);
+  const local = state.materials.filter((item) => item.courseId === course.id);
+  const merged = mergeRemote(
+    remote.map((item) => ({
+      ...local.find((old) => old.id === item.id),
+      ...item,
+    })),
+  );
+  state.materials = [
+    ...state.materials.filter((item) => item.courseId !== course.id),
+    ...merged,
+  ];
+  const cached = state.courses.find((item) => item.id === course.id);
+  if (cached) Vue.set(cached, "materialCount", merged.length);
+  persist();
+  return merged;
+}
+
+export async function uploadMaterial(courseId: string, file: File) {
+  const scope = accountScope();
+  const body = new FormData();
+  body.append("file", file);
+  const item = await request<Material>(
+    "/courses/" + encodeURIComponent(courseId) + "/materials",
+    { method: "POST", body },
+  );
+  assertScope(scope);
+  const result = { ...item, _remote: true };
+  const course = state.courses.find((course) => course.id === courseId);
+  if (course?.materialCount !== undefined) course.materialCount++;
+  state.materials.push(result);
+  persist();
+  return result;
+}
+
+export async function previewMaterial(item: Material) {
+  const scope = accountScope();
+  const detail = await request<Material>("/materials/" + encodeURIComponent(item.id));
+  assertScope(scope);
+  Object.entries(detail).forEach(([key, value]) => Vue.set(item, key, value));
+  if (item.type === "PDF") {
+    const blob = await request<Blob>(
+      "/materials/" + encodeURIComponent(item.id) + "/file?inline=true",
+      { responseType: "blob" },
+    );
+    assertScope(scope);
+    if (item.url) URL.revokeObjectURL(item.url);
+    Vue.set(item, "url", URL.createObjectURL(blob));
+  }
+  return item;
+}
+
+export async function deleteMaterial(item: Material) {
+  const scope = accountScope();
+  await request("/materials/" + encodeURIComponent(item.id), {
+    method: "DELETE",
+  });
+  assertScope(scope);
+  const course = state.courses.find((course) => course.id === item.courseId);
+  if (course?.materialCount !== undefined) course.materialCount = Math.max(0, course.materialCount - 1);
+  state.materials = state.materials.filter((old) => old.id !== item.id);
+  if (item.url) URL.revokeObjectURL(item.url);
+  persist();
+}
+
+export async function saveTask(form: TaskForm) {
+  const scope = accountScope();
+  assertScope(scope);
+  const kind = form.kind === "exercise" ? "exercise" : "custom";
+  if (kind === "exercise" && (!form.courseId || !form.questionIds?.length))
+    throw new Error("请选择课程和至少一道题目。");
+  const existing = state.tasks.find((item) => item.id === form.id);
+  const remote = existing?._remote;
+  const body = {
+    title: form.title,
+    description: form.description || "",
+    minutes: form.minutes,
+    date: form.date || "",
+    ...(kind === "custom"
+      ? {
+          subtasks: (form.subtasks || [{ title: form.title }]).map((item) => ({
+            ...(remote && item.id ? { id: item.id } : {}),
+            title: item.title,
+          })),
+        }
+      : {}),
+    ...(kind === "custom" ? { target: form.target || "/app/practice" } : {}),
+    kind,
+    courseId: kind === "exercise" ? form.courseId : null,
+    questionIds: kind === "exercise" ? [...form.questionIds] : [],
+    reminderAt: form.reminderAt || null,
+  };
+  const result = await request<Task>(
+    remote ? "/tasks/" + encodeURIComponent(form.id) : "/tasks",
+    { method: remote ? "PATCH" : "POST", body },
+  );
+  assertScope(scope);
+  if (form.id && form.id !== result.id)
+    state.tasks = state.tasks.filter((item) => item.id !== form.id);
+  mergeTask(result);
+  return result;
+}
+
+export async function removeTask(task: Pick<Task, "id">) {
+  const scope = accountScope();
+  assertScope(scope);
+  await request("/tasks/" + encodeURIComponent(task.id), {
+    method: "DELETE",
+  });
+  assertScope(scope);
+  state.tasks = state.tasks.filter((item) => item.id !== task.id);
+  persist();
+}
