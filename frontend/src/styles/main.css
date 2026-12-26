@@ -1,0 +1,7 @@
+/* 全局入口，页面专属规则保留在对应的 Vue 组件中。 */
+@import './base.css';
+@import './utilities.css';
+@import './motion.css';
+
+@tailwind base;
+@tailwind utilities;
